@@ -1012,6 +1012,8 @@ end_send_group(JOIN *join, JOIN_TAB *join_tab __attribute__((unused)),
 enum_nested_loop_state
 end_write_group(JOIN *join, JOIN_TAB *join_tab __attribute__((unused)),
 		bool end_of_records);
+enum_nested_loop_state
+check_having_stop_conds(JOIN *join, JOIN_TAB *join_tab, bool end_of_records);
 
 
 class Semi_join_strategy_picker
@@ -1775,6 +1777,11 @@ public:
   Item_sum  **sum_funcs, ***sum_funcs_end;
   Procedure *procedure;
   Item	    *having;
+  /**
+    AND-parts of HAVING that stay FALSE once they become FALSE, so the scan
+    can stop (MDEV-38303). Filled by setup_having_stop_conds().
+  */
+  List<Item> having_stop_conds;
   Item      *tmp_having; ///< To store having when processed temporary table
   Item      *having_history; ///< Store having for explain
   ORDER     *group_list_for_estimates;
@@ -1810,6 +1817,8 @@ public:
     restore_no_rows_in_result() in ::reinit()
   */
   bool no_rows_in_result_called;
+
+  bool setup_having_stop_conds();
 
   bool subq_exit_fl;
   
