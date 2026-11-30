@@ -358,7 +358,7 @@ extern void translog_unlock();
 extern void translog_lock_handler_assert_owner();
 extern TRANSLOG_ADDRESS translog_get_horizon();
 extern TRANSLOG_ADDRESS translog_get_horizon_no_lock();
-extern TRANSLOG_ADDRESS translog_get_sent_to_disk();
+extern TRANSLOG_ADDRESS translog_get_end();
 extern int translog_assign_id_to_share(struct st_maria_handler *tbl_info,
                                        TRN *trn);
 extern void translog_deassign_id_from_share(struct st_maria_share *share);

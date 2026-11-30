@@ -2369,7 +2369,7 @@ static TRANSLOG_ADDRESS translog_only_in_buffers()
     max LSN send to file
 */
 
-TRANSLOG_ADDRESS translog_get_sent_to_disk()
+static LSN translog_get_sent_to_disk()
 {
   register LSN lsn;
   DBUG_ENTER("translog_get_sent_to_disk");
@@ -6659,6 +6659,32 @@ TRANSLOG_ADDRESS translog_get_horizon()
               translog_status == TRANSLOG_READONLY);
   translog_lock();
   res= log_descriptor.horizon;
+  translog_unlock();
+  return res;
+}
+
+
+/**
+   @brief Returns the end of the log on a page that translog_flush() writes
+
+   When the last page is full, the horizon is after the header of the next
+   page. If that page starts a new buffer, or is after the end of a full
+   log file, translog_flush() does not write it until a chunk is added to
+   it. No chunk starts on that page, so the end of the log is the start of
+   that page.
+
+   @return the horizon, or the start of its page if no chunk is on it
+*/
+
+TRANSLOG_ADDRESS translog_get_end()
+{
+  TRANSLOG_ADDRESS res;
+  DBUG_ASSERT(translog_status == TRANSLOG_OK ||
+              translog_status == TRANSLOG_READONLY);
+  translog_lock();
+  res= log_descriptor.horizon;
+  if (LSN_OFFSET(res) % TRANSLOG_PAGE_SIZE == log_descriptor.page_overhead)
+    res-= log_descriptor.page_overhead;
   translog_unlock();
   return res;
 }
