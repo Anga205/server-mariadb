@@ -2369,7 +2369,7 @@ static TRANSLOG_ADDRESS translog_only_in_buffers()
     max LSN send to file
 */
 
-static LSN translog_get_sent_to_disk()
+TRANSLOG_ADDRESS translog_get_sent_to_disk()
 {
   register LSN lsn;
   DBUG_ENTER("translog_get_sent_to_disk");

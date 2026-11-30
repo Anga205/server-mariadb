@@ -1,0 +1,36 @@
+--source include/have_aria.inc
+# The concurrent access to the Aria log might fail on Windows.
+--source include/not_windows.inc
+
+CREATE TABLE t1 (a VARCHAR(8000)) ENGINE=Aria;
+INSERT INTO t1 VALUES ('');
+
+let $log= `SHOW ENGINE ARIA LOGS`;
+echo $log;
+--replace_regex /.*Size [0-9 ]* ; //
+let $log= `SELECT SUBSTRING_INDEX('$log',_latin1 0x09,2)`;
+
+evalp SET @log='$log';
+SELECT LOAD_FILE(@log) IS NOT NULL;
+
+# r: free bytes on the last page of the log file (padded with 0xff).
+# A row of n bytes inserted by p() adds n + 53 bytes to the log. p() fills
+# the page exactly, or inserts a 1000-byte row when it cannot, and does
+# nothing once the page is full. It needs at most 2 calls, and 2 more when
+# a page ends with 0xff (the high byte of a short transaction id).
+evalp CREATE PROCEDURE p() INSERT INTO t1
+  SELECT REPEAT('a', IF(r BETWEEN 353 AND 8053, r - 53, 1000))
+  FROM (SELECT 8192 - LENGTH(TRIM(TRAILING 0xff FROM
+                                  RIGHT(LOAD_FILE(@log), 8192))) r) d
+  WHERE r;
+CALL p();
+CALL p();
+CALL p();
+CALL p();
+--let $target= $MYSQLTEST_VARDIR/tmp/bk
+--error 0,1
+--rmdir $target
+--evalp BACKUP SERVER TO '$target'
+--rmdir $target
+DROP PROCEDURE p;
+DROP TABLE t1;

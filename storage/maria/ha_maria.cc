@@ -4327,7 +4327,7 @@ static int maria_backup_end(THD *thd, const backup_target *,
     */
     maria_backup_context *ctx=
       static_cast<maria_backup_context*>(sink->ha_data);
-    ctx->end_lsn= translog_get_horizon();
+    ctx->end_lsn= translog_get_sent_to_disk();
     if (translog_flush(ctx->end_lsn))
     {
       my_error(ER_ERROR_ON_WRITE, MYF(0), "aria_log", my_errno);
