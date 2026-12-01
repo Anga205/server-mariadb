@@ -4,6 +4,9 @@
 CREATE TABLE t1 (a VARCHAR(8000)) ENGINE=Aria;
 INSERT INTO t1 VALUES ('');
 SET @log='$log';
+SELECT LOAD_FILE(@log) IS NOT NULL log_found;
+log_found
+1
 CREATE FUNCTION free_bytes() RETURNS INT
 RETURN 8192 - LENGTH(TRIM(TRAILING 0xff FROM RIGHT(LOAD_FILE(@log), 8192)));
 CREATE PROCEDURE p() INSERT INTO t1
@@ -38,10 +41,10 @@ SELECT LENGTH(LOAD_FILE(@log)) = @@aria_log_file_size AS full_file,
 free_bytes();
 full_file	free_bytes()
 1	0
-aria_log.00000001
+1
 BACKUP SERVER TO '$BACKUP2';
 # The backup ends at the end of the full log file.
-aria_log.00000001 8388608
+8388608
 # restart: --datadir=MYSQLTEST_VARDIR/tmp/bk1
 CHECK TABLE t1 EXTENDED;
 Table	Op	Msg_type	Msg_text

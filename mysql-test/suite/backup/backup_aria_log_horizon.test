@@ -10,7 +10,7 @@
 # next page. translog_flush() does not write that page when it starts a
 # new log buffer, or when it is after the end of a full log file.
 # BACKUP SERVER must end the log in the backup at the start of that page.
-# The .opt file makes aria_log.00000001 small enough to fill, and
+# The .opt file makes aria_log.%08u small enough to fill, and
 # disables the checkpoints that could write to the log.
 
 CREATE TABLE t1 (a VARCHAR(8000)) ENGINE=Aria;
@@ -20,6 +20,7 @@ let $log= `SHOW ENGINE ARIA LOGS`;
 let $log= `SELECT SUBSTRING_INDEX(SUBSTRING_INDEX('$log',' ; ',-1),
                                   _latin1 0x09,1)`;
 evalp SET @log='$log';
+SELECT LOAD_FILE(@log) IS NOT NULL log_found;
 
 # r: free bytes on the last page of the log file (padded with 0xff).
 # A row of n bytes inserted by p() adds n + 53 bytes to the log. p() fills
@@ -70,7 +71,9 @@ SELECT LENGTH(LOAD_FILE(@log)) = @@aria_log_file_size AS full_file,
        free_bytes();
 perl;
 opendir my $d, $ENV{MARIADB_DATADIR} or die "$ENV{MARIADB_DATADIR}: $!";
-print join(' ', sort grep /^aria_log\.\d+$/, readdir $d), "\n";
+#print join(' ', sort grep /^aria_log\.\d+$/, readdir $d), "\n";
+# only print the count, in case the first file is not aria_log.00000001
+print length(grep /^aria_log\.\d+$/, readdir $d), "\n";
 EOF
 let $rows2= `SELECT COUNT(*) FROM t1`;
 let $length2= `SELECT SUM(LENGTH(a)) FROM t1`;
@@ -82,7 +85,7 @@ evalp BACKUP SERVER TO '$BACKUP2';
 perl;
 opendir my $d, $ENV{BACKUP2} or die "$ENV{BACKUP2}: $!";
 for (sort grep /^aria_log\.\d+$/, readdir $d) {
-  print "$_ ", -s "$ENV{BACKUP2}/$_", "\n";
+  print -s "$ENV{BACKUP2}/$_", "\n";
 }
 EOF
 

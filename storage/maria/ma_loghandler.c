@@ -6678,15 +6678,15 @@ TRANSLOG_ADDRESS translog_get_horizon()
 
 TRANSLOG_ADDRESS translog_get_end()
 {
-  TRANSLOG_ADDRESS res;
-  DBUG_ASSERT(translog_status == TRANSLOG_OK ||
-              translog_status == TRANSLOG_READONLY);
-  translog_lock();
-  res= log_descriptor.horizon;
-  if (LSN_OFFSET(res) % TRANSLOG_PAGE_SIZE == log_descriptor.page_overhead)
-    res-= log_descriptor.page_overhead;
-  translog_unlock();
-  return res;
+  const TRANSLOG_ADDRESS res= translog_get_horizon();
+  /*
+    Note: log_descriptor.page_overhead is constant after
+    translog_init_with_table(), which also invokes
+    translog_buffer_init() to creates the translog_lock() mutexes.
+  */
+  const uint16 overhead= log_descriptor.page_overhead;
+  return (LSN_OFFSET(res) % TRANSLOG_PAGE_SIZE == overhead)
+    ? res - overhead : res;
 }
 
 
