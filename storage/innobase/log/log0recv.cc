@@ -4681,8 +4681,9 @@ static dberr_t recv_rename_files()
   dberr_t err= DB_SUCCESS;
 
   mysql_mutex_lock(&fil_system.mutex);
-  for (const recv_rename &r : renamed_spaces)
+  for (auto it= renamed_spaces.begin(); it != renamed_spaces.end(); ++it)
   {
+    const recv_rename &r= *it;
     const uint32_t id= r.id;
     fil_space_t *space= fil_space_get_by_id(id);
     if (!space)
@@ -4720,13 +4721,27 @@ static dberr_t recv_rename_files()
         space->chain.start->name= mem_strdup(new_name);
         ut_free(old);
       }
-      else if (!os_file_status(new_name, &exists, &ftype) || exists)
+      else if (!os_file_status(new_name, &exists, &ftype) ||
+               (exists &&
+                !std::any_of(it + 1, renamed_spaces.end(),
+                             [&r](const recv_rename &n)
+                             { return n.from == r.to; })))
       {
         sql_print_error("InnoDB: Cannot replay rename of tablespace " UINT32PF
                         " from '%s' to '%s'%s",
                         id, old, new_name, exists ?
                         " because the target file exists" : "");
         err= DB_TABLESPACE_EXISTS;
+      }
+      else if (exists)
+      {
+        /* A pending rename always has a free target, because the
+        original rename required it. The target is occupied, so this
+        rename must have been executed already, and the tablespace
+        was renamed away from the target later. A later record that
+        renames away from the target name is consistent with that,
+        and explains why another tablespace occupies the target.
+        Skip the record. */
       }
       else
       {
