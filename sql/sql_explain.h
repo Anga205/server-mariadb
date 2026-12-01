@@ -255,7 +255,7 @@ public:
   /* HAVING condition */
   Item *having;
   Item::cond_result having_value;
-  /* HAVING has conjuncts that can stop the scan early (MDEV-38303) */
+  /* Uses HAVING short-cutting (see sql/opt_having_shortcut.cc) */
   bool having_shortcut;
 
   /* Global join attributes. In tabular form, they are printed on the first row */

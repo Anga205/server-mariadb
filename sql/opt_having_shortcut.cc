@@ -29,23 +29,24 @@
 
 
 /**
-  Split a HAVING conjunct "aggr op const" / "const op aggr" into its parts.
+  @brief
+    Check if cond has form "AGGR_FUNC cmp_op CONST", with eligible cmp_op.
 
-  @param cond      the conjunct
-  @param[out] sum  the aggregate
-  @param[out] c    the constant
-  @param[out] op   the comparison, normalized to have the aggregate on the
-                   left
+  @details
+    The eligible cmp_op is one of =,<,<=,>,>= which does a numeric comparison.
 
-  @retval true   the conjunct has one of the forms above, with a numeric
-                 comparison and a non-NULL literal or bound PS parameter
-                 constant
-  @retval false  the conjunct has another shape
+  @param cond             Condition to check
+  @param[out] sum         AGGR_FUNC part
+  @param[out] const_expr  CONST part
+  @param[out] op          The comparison operation, normalized to have the
+                          aggregate func on the left
 */
 
-static bool split_aggr_comparison(Item *cond, Item_sum **sum, Item **c,
-                                  scalar_comparison_op *op)
+static bool is_aggr_cmp_const(Item *cond,
+                              Item_sum **sum, Item **const_expr,
+                              scalar_comparison_op *op)
 {
+  /* Check if the comparison operation is one of supported ones */
   if (cond->type() != Item::FUNC_ITEM)
     return false;
   Item_func *func= static_cast<Item_func*>(cond);
@@ -75,13 +76,20 @@ static bool split_aggr_comparison(Item *cond, Item_sum **sum, Item **c,
   }
 
   /*
-    const_item() only means that the value is constant to the optimizer.
+    Check for basic_const_item() to only accept literals and bound PS
+    parameters. Temporarily do not accept SQL NULLs.
+
+    We do not use const_item() as "@value"
     E.g. @v changed by a stored function in WHERE is "const", but the HAVING
-    result would differ if we stop on the first value. A <cache> item is
-    filled on its first read, so using it here would move that read to the
-    first row. Accept only literals and bound PS parameters
-    (basic_const_item()). A NULL constant never makes the
-    comparison FALSE, so it cannot stop the scan.
+    result would differ if we stop on the first value.
+
+    TODO: "A <cache> item is filled on its first read, so using
+    it here would move that read to the first row."  This is not clear, what
+    is wrong with having <cache>(something)?
+
+    TODO: "A NULL constant never makes the comparison FALSE, so it
+    cannot stop the scan." - in the comparisons we support, NULL constant
+    would mean HAVING is rejected immediately.
   */
   Item *left= func->arguments()[0]->real_item();
   Item *right= func->arguments()[1]->real_item();
@@ -89,14 +97,14 @@ static bool split_aggr_comparison(Item *cond, Item_sum **sum, Item **c,
       !right->is_null())
   {
     *sum= static_cast<Item_sum*>(left);
-    *c= right;
+    *const_expr= right;
     *op= Item_func::functype_to_scalar_comparison_op(func->functype());
   }
   else if (right->type() == Item::SUM_FUNC_ITEM && left->basic_const_item() &&
            !left->is_null())
   {
     *sum= static_cast<Item_sum*>(right);
-    *c= left;
+    *const_expr= left;
     *op= Item_func::functype_to_scalar_comparison_op(cmp->rev_functype());
   }
   else
@@ -105,10 +113,47 @@ static bool split_aggr_comparison(Item *cond, Item_sum **sum, Item **c,
 }
 
 
+/*
+  @brief
+    Check if this condition can be computed for partial GROUP BY group,
+    and getting FALSE means it will compute to FALSE for the whole GROUP BY
+    group.
+
+  @details
+    We target these conditions (and their equivalent forms):
+      COUNT(...) <  const
+      COUNT(...) <= const
+      COUNT(...) = 0
+
+  @return
+     true    yes
+     false   no
+*/
+
+static bool is_having_shortcut_cond(JOIN *join, Item *cond)
+{
+  Item_sum *sum;
+  Item *const_expr;
+  scalar_comparison_op op;
+  if (!is_aggr_cmp_const(cond, &sum, &const_expr, &op) ||
+      sum->aggr_sel != join->select_lex ||
+      !sum->is_having_shortcut_cmp(op, const_expr))
+    return false;
+
+  /* The aggregate must be one that this JOIN accumulates itself */
+  // TODO: but we check "sum->aggr_sel == select_lex" above. Isn't that
+  //       the same thing?
+  Item_sum **sp= join->sum_funcs;
+  while (*sp && *sp != sum)
+    sp++;
+  return *sp != NULL;
+}
+
+
 /**
   Find the AND-parts of HAVING that stay FALSE once they become
-  FALSE for a part of the group (see Item_sum::having_false_is_final()).
-  If any are found, setup_end_select_func() uses check_having_stop_conds()
+  FALSE for a part of the group (see Item_sum::is_having_shortcut_cmp()).
+  If any are found, setup_end_select_func() uses check_having_shortcut_conds()
   instead of end_send_group(). It checks them after each row and stops the
   scan once one is FALSE (not NULL).
 
@@ -118,9 +163,9 @@ static bool split_aggr_comparison(Item *cond, Item_sum **sum, Item **c,
   @return true on error (OOM, or an error already raised), false otherwise
 */
 
-bool JOIN::setup_having_stop_conds()
+bool JOIN::setup_having_shortcut_conds()
 {
-  having_stop_conds.empty();
+  having_shortcut_conds.empty();
   /*
     Don't stop early if:
     (1) There is no HAVING,
@@ -143,44 +188,38 @@ bool JOIN::setup_having_stop_conds()
       !tables_list || only_const_tables())                        // (6)
     return false;
 
-  /* Add the conjunct to having_stop_conds if it can stop the scan */
-  auto add_if_stop_cond= [this](Item *cond) -> bool
-  {
-    Item_sum *sum;
-    Item *c;
-    scalar_comparison_op op;
-    if (!split_aggr_comparison(cond, &sum, &c, &op) ||
-        sum->aggr_sel != select_lex || !sum->having_false_is_final(op, c))
-      return false;
-
-    /* The aggregate must be one that this JOIN accumulates itself */
-    Item_sum **sp= sum_funcs;
-    while (*sp && *sp != sum)
-      sp++;
-    return *sp && having_stop_conds.push_back(cond, thd->mem_root);
-  };
-
-  Item *cond;
+  /* Handle HAVING being an AND that includes shortcut conditions. */
   if (having->type() == Item::COND_ITEM &&
       static_cast<Item_cond*>(having)->functype() == Item_func::COND_AND_FUNC)
   {
+    Item *cond;
     List_iterator_fast<Item> li(*static_cast<Item_cond*>(having)->
                                 argument_list());
     while ((cond= li++))
-      if (add_if_stop_cond(cond))
+    {
+      if (is_having_shortcut_cond(this, cond) &&
+          having_shortcut_conds.push_back(cond, thd->mem_root))
         return true;
+    }
   }
-  else if (add_if_stop_cond(having))
+  else
+  {
+    /* Handle HAVING being a single condition */
+    if (is_having_shortcut_cond(this, having) &&
+        having_shortcut_conds.push_back(having, thd->mem_root))
     return true;
+  }
+
   if (thd->is_error())          // e.g. from val_real() of the constant
     return true;
 
-  if (!having_stop_conds.is_empty() && unlikely(thd->trace_started()))
+  if (!having_shortcut_conds.is_empty() && unlikely(thd->trace_started()))
   {
     Json_writer_object trace_wrapper(thd);
     Json_writer_object trace_shortcut(thd, "having_shortcut");
     Json_writer_array trace_conds(thd, "stop_conditions");
-    List_iterator_fast<Item> it(having_stop_conds);
+    List_iterator_fast<Item> it(having_shortcut_conds);
+    Item *cond;
     while ((cond= it++))
       trace_conds.add(cond);
   }
@@ -190,10 +229,10 @@ bool JOIN::setup_having_stop_conds()
 
 /**
   next_select function used instead of end_send_group() when
-  JOIN::having_stop_conds is not empty (see setup_end_select_func()).
+  JOIN::having_shortcut_conds is not empty (see setup_end_select_func()).
 
   Calls end_send_group(), then, unless this is the end-of-records call or
-  the scan is already stopping, checks JOIN::having_stop_conds.
+  the scan is already stopping, checks JOIN::having_shortcut_conds.
 
   @retval NESTED_LOOP_QUERY_LIMIT  a stop condition is FALSE (not NULL), so
                                    HAVING can no longer be TRUE
@@ -204,15 +243,15 @@ bool JOIN::setup_having_stop_conds()
 */
 
 enum_nested_loop_state
-check_having_stop_conds(JOIN *join, JOIN_TAB *join_tab, bool end_of_records)
+check_having_shortcut_conds(JOIN *join, JOIN_TAB *join_tab, bool end_of_records)
 {
   enum_nested_loop_state rc= end_send_group(join, join_tab, end_of_records);
   if (end_of_records ||
       (rc != NESTED_LOOP_OK && rc != NESTED_LOOP_CURSOR_LIMIT))
     return rc;
 
-  DBUG_ASSERT(!join->having_stop_conds.is_empty());
-  List_iterator_fast<Item> it(join->having_stop_conds);
+  DBUG_ASSERT(!join->having_shortcut_conds.is_empty());
+  List_iterator_fast<Item> it(join->having_shortcut_conds);
   Item *cond;
   while ((cond= it++))
   {

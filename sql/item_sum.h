@@ -453,21 +453,20 @@ public:
   Item_sum(THD *thd, Item_sum *item);
   enum Type type() const override { return SUM_FUNC_ITEM; }
   virtual enum Sumfunctype sum_func () const=0;
-  /**
-    Hook for stopping the scan early (MDEV-38303).
+  /*
+    Check if this item is a part of comparison that can be used for HAVING
+    shortcut optimization.
 
-    The HAVING conjunct is normalized to "<this aggregate> op c", where op is
-    one of =, <, <=, >, >=, and c is a literal. The caller has already made
-    sure the comparison is numeric, so overrides need not check that.
-
-    @return true if the conjunct, once FALSE, is guaranteed to stay FALSE as
-            more rows are added to the group. To support a new aggregate,
-            override this and report the (op, c) combinations that are
-            monotonic for it, e.g. MAX(..) < c or MIN(..) > c. It must
-            return false if the running value is not valid before the group
-            is complete (e.g. COUNT(DISTINCT), computed only at the end).
+    The item meets the criteria if:
+    - One can compute its value for partial GROUP BY group (and then
+      continue adding values)
+    - It is a part of "this_item cmp_op const_expr" expression.
+    - If computing that expression returns FALSE, it is guaranteed to return
+      FALSE whatever rows are added to the group.
+    See opt_having_shortcut.cc for further details.
   */
-  virtual bool having_false_is_final(scalar_comparison_op op, Item *c) const
+  virtual bool is_having_shortcut_cmp(scalar_comparison_op cmp_op,
+                                      Item *const_expr) const
   { return false; }
   bool is_aggr_sum_func()
   {
@@ -1047,19 +1046,23 @@ public:
   {
     return true;
   }
-  bool having_false_is_final(scalar_comparison_op op, Item *c) const override
+  bool is_having_shortcut_cmp(scalar_comparison_op cmp_op, Item *const_expr)
+    const override
   {
     if (has_with_distinct())    // Only known when the group is complete
       return false;
-    switch (op) {
+    switch (cmp_op) {
     case SCALAR_CMP_LT:
     case SCALAR_CMP_LE:         // The count never decreases
       return true;
     case SCALAR_CMP_EQ:    // COUNT(..) = 0 is false as soon as count > 0
     {
-      Item_result type= c->cmp_type();
+      Item_result type= const_expr->cmp_type();
+      // TODO: why check type here? if we get here, we know the comparison
+      // will use numeric comparison, right?  
       return (type == INT_RESULT || type == REAL_RESULT ||
-              type == DECIMAL_RESULT) && !c->val_real() && !c->null_value;
+              type == DECIMAL_RESULT) && !const_expr->val_real() &&
+             !const_expr->null_value;
     }
     default:
       return false;
