@@ -283,6 +283,12 @@ bool Extra2_info::read(const uchar *frm_image, size_t frm_size)
         /* abort frm parsing if it's an unknown but important extra2 value */
         if (type >= EXTRA2_ENGINE_IMPORTANT)
           DBUG_RETURN(true);
+        /* keep an unknown optional value for write() */
+        {
+          Unknown_value u= { type, { pos, length } };
+          if (unknown.append(u))
+            DBUG_RETURN(true);
+        }
     }
     if (fail)
       DBUG_RETURN(true);
@@ -292,7 +298,7 @@ bool Extra2_info::read(const uchar *frm_image, size_t frm_size)
   if (pos != e2end)
     DBUG_RETURN(true);
 
-  // skipped unknown types and repeated entries are not counted
+  // repeated entries are not counted
   DBUG_ASSERT(store_size() <= read_size);
   DBUG_RETURN(false);
 }
@@ -301,7 +307,8 @@ bool Extra2_info::read(const uchar *frm_image, size_t frm_size)
 /*
   Write the extra2 segment at frm_image + FRM_HEADER_SIZE and its size at
   frm_image + 4, where read() takes it from. The caller stores the forminfo
-  offset after the segment.
+  offset after the segment. The unknown values point into the image read()
+  parsed, so frm_image must not overlap it.
 */
 uchar *
 Extra2_info::write(uchar *frm_image)
@@ -339,6 +346,9 @@ Extra2_info::write(uchar *frm_image)
 
   if (index_flags.length)
     pos= extra2_write(pos, EXTRA2_INDEX_FLAGS, index_flags);
+
+  for (size_t i= 0; i < unknown.elements(); i++)
+    pos= extra2_write(pos, unknown.at(i).type, unknown.at(i).value);
 
   write_size= pos - frm_image - FRM_HEADER_SIZE;
   DBUG_ASSERT(write_size == store_size());
